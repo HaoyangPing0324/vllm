@@ -105,6 +105,7 @@ from vllm.v1.worker.gpu import pcp_manager as pcp
 from vllm.v1.worker.gpu.async_utils import (
     AsyncOutput,
     AsyncPoolingOutput,
+    OutputBufferPool,
     StepTimingCollector,
     new_d2h_stream,
 )
@@ -250,6 +251,7 @@ class GPUModelRunner(LoRAModelRunnerMixin):
         self.is_encoder_decoder = self.model_config.is_encoder_decoder
 
         self.output_copy_stream = new_d2h_stream(self.device)
+        self.output_buffer_pool = OutputBufferPool(vllm_config.max_concurrent_batches)
         if current_platform.is_confidential_compute():
             install_conf_compute_copy_patches()
 
@@ -2385,6 +2387,7 @@ class GPUModelRunner(LoRAModelRunnerMixin):
             num_drafted_tokens_per_req=num_drafted_tokens_per_req,
             num_verified_tokens_per_req=num_verified_tokens_per_req,
             take_kv_transfer_results=self.kv_connector.transfer_results_taker(),
+            output_buffer_pool=self.output_buffer_pool,
         )
 
         # Collect KV transfer results now; finalize saves after the drafter runs.

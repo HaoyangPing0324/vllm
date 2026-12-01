@@ -787,3 +787,68 @@ def test_speculator_request_hooks(gpu_model_runner_for_requests):
     runner.finish_requests(scheduler_output)
 
     assert events == [("add", "a"), ("add", "b"), ("finished", "a")]
+
+
+@pytest.mark.parametrize("concurrency", [2, 3])
+def test_async_output_pool_retires_cpu_views(concurrency):
+    from vllm.platforms import current_platform
+    from vllm.v1.outputs import ModelRunnerOutput
+    from vllm.v1.worker.gpu.async_utils import AsyncOutput, OutputBufferPool
+    from vllm.v1.worker.gpu.sample.output import SamplerOutput
+
+    if not current_platform.is_cuda() or current_platform.is_confidential_compute():
+        pytest.skip("Pinned output reuse is enabled only for non-CC CUDA")
+    pool = OutputBufferPool(concurrency)
+    assert pool.enabled
+    main, copy_stream = torch.cuda.current_stream(), torch.cuda.Stream()
+    pending: list[tuple[AsyncOutput, list[list[int]], list[int] | None]] = []
+    completed: list[tuple[ModelRunnerOutput, list[list[int]]]] = []
+
+    def retire(entry):
+        output, expected, drafted = entry
+        result = output.get_output()
+        assert result.sampled_token_ids == expected
+        if drafted is not None:
+            assert result.num_drafted_tokens_per_req == drafted
+            assert result.num_verified_tokens_per_req == [x + 1 for x in drafted]
+        completed.append((result, expected))
+
+    for step, n in enumerate([7, 17, 3, 23, 8, 1, 12, 5]):
+        if len(pending) == concurrency:
+            retire(pending.pop(0))
+        width = 1 if step % 2 == 0 else 5
+        storage = torch.arange(n * (width + 2), device="cuda").reshape(n, width + 2)
+        storage += step * 1000
+        sampled = storage[:, :width]
+        counts = [i % (width + 1) for i in range(n)]
+        num_sampled = torch.tensor(counts, device="cuda", dtype=torch.int32)
+        drafted = [i % width for i in range(n)] if width > 1 else None
+        draft_gpu = (
+            torch.tensor(drafted, device="cuda", dtype=torch.int32)
+            if drafted is not None
+            else None
+        )
+        sampler = SamplerOutput(
+            sampled, None, None, num_sampled, torch.zeros_like(num_sampled)
+        )
+        output = AsyncOutput(
+            ModelRunnerOutput(req_ids=[str(i) for i in range(n)]),
+            sampler,
+            num_sampled,
+            main,
+            copy_stream,
+            False,
+            None,
+            draft_gpu,
+            draft_gpu + 1 if draft_gpu is not None else None,
+            output_buffer_pool=pool,
+        )
+        expected = [
+            [step * 1000 + i * (width + 2) + j for j in range(counts[i])]
+            for i in range(n)
+        ]
+        pending.append((output, expected, drafted))
+    for entry in pending:
+        retire(entry)
+    for result, expected in completed:
+        assert result.sampled_token_ids == expected

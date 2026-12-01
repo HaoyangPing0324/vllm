@@ -11,6 +11,7 @@ import torch
 import vllm.envs as envs
 from vllm.model_executor.layers.fused_moe.all2all_utils import get_ep_all2all_manager
 from vllm.platforms import current_platform
+from vllm.utils.platform_utils import is_pin_memory_available
 from vllm.v1.outputs import (
     AsyncModelRunnerOutput,
     KVConnectorOutput,
@@ -114,6 +115,29 @@ class StepTimingCollector:
             self._step = None
 
 
+_OutputBuffers = dict[str, tuple[torch.Tensor, np.ndarray]]
+
+
+class OutputBufferPool:
+    """Reuse a slot only after its step's CPU readers have retired."""
+
+    def __init__(self, max_concurrency: int):
+        self.enabled = (
+            current_platform.is_cuda()
+            and not current_platform.is_confidential_compute()
+            and is_pin_memory_available()
+        )
+        self.slots: list[_OutputBuffers] = [{} for _ in range(max(2, max_concurrency))]
+        self.index = 0
+
+    def acquire(self) -> _OutputBuffers | None:
+        if not self.enabled:
+            return None
+        buffers = self.slots[self.index]
+        self.index = (self.index + 1) % len(self.slots)
+        return buffers
+
+
 class AsyncOutput(AsyncModelRunnerOutput):
     def __init__(
         self,
@@ -127,8 +151,12 @@ class AsyncOutput(AsyncModelRunnerOutput):
         num_drafted_tokens_per_req: torch.Tensor | None = None,
         num_verified_tokens_per_req: torch.Tensor | None = None,
         take_kv_transfer_results: Callable[[ModelRunnerOutput], None] | None = None,
+        output_buffer_pool: OutputBufferPool | None = None,
     ):
         self.take_kv_transfer_results = take_kv_transfer_results
+        self._output_buffers = (
+            output_buffer_pool.acquire() if output_buffer_pool is not None else None
+        )
         # NOTE(woosuk): We must retain references to the GPU tensors,
         # as the copy operations are performed on a different CUDA stream than
         # the one where the tensors were created.
@@ -149,7 +177,9 @@ class AsyncOutput(AsyncModelRunnerOutput):
         with stream(copy_stream, main_stream):
             copy_stream.wait_stream(main_stream)
 
-            self.sampled_token_ids = async_copy_to_np(sampler_output.sampled_token_ids)
+            self.sampled_token_ids = async_copy_to_np(
+                sampler_output.sampled_token_ids, self._output_buffers, "tokens"
+            )
             self.logprobs_tensors: LogprobsTensors | None = None
             if sampler_output.logprobs_tensors is not None:
                 self.logprobs_tensors = (
@@ -158,14 +188,20 @@ class AsyncOutput(AsyncModelRunnerOutput):
             self.num_nans: np.ndarray | None = None
             if sampler_output.num_nans is not None:
                 self.num_nans = async_copy_to_np(sampler_output.num_nans)
-            self.num_sampled_tokens_np = async_copy_to_np(num_sampled_tokens)
+            self.num_sampled_tokens_np = async_copy_to_np(
+                num_sampled_tokens, self._output_buffers, "sampled"
+            )
             self.num_drafted_tokens_per_req_np = (
-                async_copy_to_np(num_drafted_tokens_per_req)
+                async_copy_to_np(
+                    num_drafted_tokens_per_req, self._output_buffers, "drafted"
+                )
                 if num_drafted_tokens_per_req is not None
                 else None
             )
             self.num_verified_tokens_per_req_np = (
-                async_copy_to_np(num_verified_tokens_per_req)
+                async_copy_to_np(
+                    num_verified_tokens_per_req, self._output_buffers, "verified"
+                )
                 if num_verified_tokens_per_req is not None
                 else None
             )
@@ -302,8 +338,25 @@ class AsyncPoolingOutput(AsyncModelRunnerOutput):
         return self.model_runner_output.kv_connector_output
 
 
-def async_copy_to_np(x: torch.Tensor) -> np.ndarray:
-    return x.to("cpu", non_blocking=True, copy=True).numpy()
+def async_copy_to_np(
+    x: torch.Tensor, buffers: _OutputBuffers | None = None, name: str = ""
+) -> np.ndarray:
+    if buffers is None:
+        return x.to("cpu", non_blocking=True, copy=True).numpy()
+    slot = buffers.get(name)
+    n = x.shape[0]
+    if (
+        slot is None
+        or slot[0].dtype != x.dtype
+        or slot[0].shape[1:] != x.shape[1:]
+        or slot[0].shape[0] < n
+    ):
+        capacity = 1 << max(n - 1, 0).bit_length()
+        cpu = torch.empty((capacity, *x.shape[1:]), dtype=x.dtype, pin_memory=True)
+        slot = (cpu, cpu.numpy())
+        buffers[name] = slot
+    slot[0][:n].copy_(x, non_blocking=True)
+    return slot[1][:n]
 
 
 def new_d2h_stream(device: torch.device | int | None = None) -> torch.Stream:

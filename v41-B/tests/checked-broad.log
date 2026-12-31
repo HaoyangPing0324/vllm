@@ -1,0 +1,27 @@
+Wed Dec 30 12:37:34 UTC 2026
+Python 3.14.10 (main, Oct 26 2026, 15:29:55) [GCC 13.3.0]
+0b52e43301fa3001e1a74b5270c1617b02d158f94961ef420ebfcf2bd20f80a8  vllm/distributed/kv_transfer/kv_connector/v1/mooncake/mooncake_connector.py
+a65be86de6448d8edce89a86216f01e45534e2752f7b5ddea208b0f45f573255  vllm/distributed/kv_transfer/kv_connector/v1/mooncake/transfer_plan.py
+8be45ce0476004a3f529fd896115a4a2e800a129ad2d3ec05b16050f52e21879  /model/config.json
+2.14.0+cu132
+/opt/r178/venv/lib/python3.14/site-packages/pytest_asyncio/plugin.py:306: PytestDeprecationWarning: The configuration option "asyncio_default_fixture_loop_scope" is unset.
+The event loop scope for asynchronous fixtures will default to the fixture scope. Future versions of pytest-asyncio will default the loop scope for asynchronous fixtures to "function" scope. Set the default fixture loop scope explicitly in order to avoid unexpected behavior in the future. Valid fixture loop scopes are: "function", "class", "module", "package", "session". Set it to "fixture-scope" to keep the current behavior.
+
+  warnings.warn(PytestDeprecationWarning(_DEFAULT_FIXTURE_LOOP_SCOPE_UNSET))
+........................................................................ [  9%]
+........................................................................ [ 19%]
+........................................................................ [ 29%]
+........................................................................ [ 38%]
+........................................................................ [ 48%]
+........................................................................ [ 58%]
+........................................................................ [ 68%]
+........................................................................ [ 77%]
+........................................................................ [ 87%]
+............................................................. [ 95%]
+..............................                                           [100%]
+============================= slowest 4 durations ==============================
+6.69s call     tests/v1/kv_connector/unit/test_mooncake_connector.py::test_peer_layout_requires_unique_layer_names
+5.02s call     tests/v1/kv_connector/unit/test_mooncake_connector.py::test_kv_producer
+1.71s call     tests/v1/kv_connector/unit/test_mooncake_connector.py::test_register_worker_recovers_from_slow_bootstrap_server[True]
+1.71s call     tests/v1/kv_connector/unit/test_mooncake_connector.py::test_register_worker_recovers_from_slow_bootstrap_server[False]
+739 passed, 11 subtests passed in 46.06s

@@ -1,0 +1,1 @@
+["mooncake_connector_proxy.py", "--host", "127.0.0.1", "--port", "17800", "--prefill", "http://127.0.0.1:17801", "17803", "--decode", "http://127.0.0.1:17802"]
